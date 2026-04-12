@@ -1,0 +1,10 @@
+#include "proxy/common/logger.hpp"
+#include <cassert>
+#include <iostream>
+
+using namespace std;
+
+void test_logger() {
+    LOG_INFO("Testing logger functionality");
+    cout << "Logger test passed!" << endl;
+}
