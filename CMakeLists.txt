@@ -12,3 +12,13 @@ include(Sanitizers)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+add_library(proxy_common src/common/logger.cpp)
+
+add_executable(proxy_tests
+    tests/test_main.cpp
+    tests/unit/test_logger.cpp
+)
+target_link_libraries(proxy_tests PRIVATE proxy_common)
