@@ -15,10 +15,16 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-add_library(proxy_common src/common/logger.cpp)
+add_library(proxy_net
+    src/common/logger.cpp
+    src/net/socket_address.cpp
+    src/net/socket.cpp
+)
 
 add_executable(proxy_tests
     tests/test_main.cpp
     tests/unit/test_logger.cpp
+    tests/unit/test_socket_address.cpp
+    tests/unit/test_socket.cpp
 )
-target_link_libraries(proxy_tests PRIVATE proxy_common)
+target_link_libraries(proxy_tests PRIVATE proxy_net)
