@@ -19,6 +19,7 @@ add_library(proxy_net
     src/common/logger.cpp
     src/net/socket_address.cpp
     src/net/socket.cpp
+    src/net/epoll_event_loop.cpp
 )
 
 add_executable(proxy_tests
@@ -26,5 +27,6 @@ add_executable(proxy_tests
     tests/unit/test_logger.cpp
     tests/unit/test_socket_address.cpp
     tests/unit/test_socket.cpp
+    tests/unit/test_epoll_event_loop.cpp
 )
 target_link_libraries(proxy_tests PRIVATE proxy_net)
