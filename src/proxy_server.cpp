@@ -1,0 +1,165 @@
+#include "proxy/proxy_server.hpp"
+#include "proxy/net/tcp_client.hpp"
+#include "proxy/http/http_serializer.hpp"
+#include "proxy/common/logger.hpp"
+#include <thread>
+
+using namespace std;
+
+namespace proxy {
+
+ProxyServer::ProxyServer(uint16_t port, size_t threads, size_t cache_mb)
+    : port_(port), thread_pool_(threads), cache_(16, cache_mb * 1024 * 1024) {}
+
+ProxyServer::~ProxyServer() { stop(); }
+
+void ProxyServer::start() {
+    if (running_) return;
+    SocketAddress addr("0.0.0.0", port_);
+    if (!server_sock_.set_reuse_addr(true).ok() ||
+        !server_sock_.bind(addr).ok() ||
+        !server_sock_.listen().ok()) {
+        LOG_ERROR("Failed to start ProxyServer on port " + to_string(port_));
+        return;
+    }
+
+    running_ = true;
+    LOG_INFO("ProxyServer running on port " + to_string(port_));
+
+    while (running_) {
+        SocketAddress client_addr;
+        auto accept_res = server_sock_.accept(client_addr);
+        if (accept_res.ok()) {
+            Socket client_sock = move(accept_res.value());
+            thread_pool_.submit([this, sock = move(client_sock)]() mutable {
+                handle_client(move(sock));
+            });
+        } else {
+            if (!running_) break;
+        }
+    }
+}
+
+void ProxyServer::stop() {
+    if (running_) {
+        running_ = false;
+        server_sock_.close();
+        thread_pool_.stop();
+        LOG_INFO("ProxyServer stopped.");
+    }
+}
+
+void ProxyServer::handle_client(Socket client_sock) {
+    char buf[4096];
+    ssize_t n = client_sock.recv(buf, sizeof(buf));
+    if (n <= 0) return;
+
+    HttpParser parser;
+    auto parse_res = parser.parse(string_view(buf, static_cast<size_t>(n)));
+    if (!parse_res.ok() || !parser.complete()) {
+        HttpResponse err_res{.status = HttpStatus::BAD_REQUEST, .body = "Bad Request"};
+        string raw = HttpSerializer::serialize_response(err_res);
+        client_sock.send(raw.data(), raw.size());
+        return;
+    }
+
+    const auto& req = parser.request();
+    if (req.method == HttpMethod::GET) {
+        handle_get(client_sock, req);
+    } else if (req.method == HttpMethod::CONNECT) {
+        handle_connect(client_sock, req);
+    } else {
+        HttpResponse err_res{.status = HttpStatus::BAD_REQUEST, .body = "Unsupported Method"};
+        string raw = HttpSerializer::serialize_response(err_res);
+        client_sock.send(raw.data(), raw.size());
+    }
+}
+
+void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
+    HttpResponse cached_res;
+    if (cache_.get(req.uri, cached_res)) {
+        LOG_INFO("Cache HIT: " + req.uri);
+        cached_res.headers["X-Cache"] = "HIT";
+        string raw = HttpSerializer::serialize_response(cached_res);
+        client_sock.send(raw.data(), raw.size());
+        return;
+    }
+
+    LOG_INFO("Cache MISS: " + req.uri);
+    string host;
+    uint16_t port = 80;
+    auto it = req.headers.find("Host");
+    if (it != req.headers.end()) {
+        host = it->second;
+        auto pos = host.find(':');
+        if (pos != string::npos) {
+            port = static_cast<uint16_t>(stoi(host.substr(pos + 1)));
+            host = host.substr(0, pos);
+        }
+    }
+
+    if (host.empty()) return;
+
+    auto upstream_res = TcpClient::connect(host, port);
+    if (!upstream_res.ok()) {
+        HttpResponse err_res{.status = HttpStatus::BAD_GATEWAY, .body = "Bad Gateway"};
+        string raw = HttpSerializer::serialize_response(err_res);
+        client_sock.send(raw.data(), raw.size());
+        return;
+    }
+
+    Socket upstream_sock = move(upstream_res.value());
+    string fwd_req = HttpSerializer::serialize_request(req);
+    upstream_sock.send(fwd_req.data(), fwd_req.size());
+
+    char buf[8192];
+    string resp_bytes;
+    ssize_t n;
+    while ((n = upstream_sock.recv(buf, sizeof(buf))) > 0) {
+        resp_bytes.append(buf, static_cast<size_t>(n));
+        client_sock.send(buf, static_cast<size_t>(n));
+    }
+
+    HttpResponse response{.status = HttpStatus::OK, .body = resp_bytes};
+    cache_.put(req.uri, response);
+}
+
+void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {
+    string host = req.uri;
+    uint16_t port = 443;
+    auto pos = host.find(':');
+    if (pos != string::npos) {
+        port = static_cast<uint16_t>(stoi(host.substr(pos + 1)));
+        host = host.substr(0, pos);
+    }
+
+    auto upstream_res = TcpClient::connect(host, port);
+    if (!upstream_res.ok()) {
+        HttpResponse err_res{.status = HttpStatus::BAD_GATEWAY, .body = "Bad Gateway"};
+        string raw = HttpSerializer::serialize_response(err_res);
+        client_sock.send(raw.data(), raw.size());
+        return;
+    }
+
+    Socket upstream_sock = move(upstream_res.value());
+    string ok_reply = "HTTP/1.1 200 Connection Established\r\n\r\n";
+    client_sock.send(ok_reply.data(), ok_reply.size());
+
+    thread t1([c = client_sock.fd(), u = upstream_sock.fd()]() {
+        char b[8192];
+        ssize_t n;
+        while ((n = ::recv(c, b, sizeof(b), 0)) > 0) {
+            ::send(u, b, static_cast<size_t>(n), 0);
+        }
+    });
+
+    char b[8192];
+    ssize_t n;
+    while ((n = upstream_sock.recv(b, sizeof(b))) > 0) {
+        client_sock.send(b, static_cast<size_t>(n));
+    }
+
+    if (t1.joinable()) t1.join();
+}
+
+} // namespace proxy
