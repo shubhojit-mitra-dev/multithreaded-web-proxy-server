@@ -153,6 +153,7 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
 
     HttpResponse response{.status = HttpStatus::OK, .body = resp_bytes};
     cache_.put(req.uri, response);
+    LOG_INFO("Cache STORED: " + req.uri);
 }
 
 void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {

@@ -33,7 +33,11 @@ Result<bool> HttpParser::parse(string_view data) {
                 view.remove_prefix(2);
                 auto it = req_.headers.find("Content-Length");
                 if (it != req_.headers.end()) {
-                    content_length_ = stoul(it->second);
+                    try {
+                        content_length_ = stoul(it->second);
+                    } catch (...) {
+                        content_length_ = 0;
+                    }
                     state_ = (content_length_ > 0) ? ParserState::READING_BODY : ParserState::COMPLETE;
                 } else {
                     state_ = ParserState::COMPLETE;
@@ -61,6 +65,7 @@ Result<bool> HttpParser::parse(string_view data) {
 }
 
 bool HttpParser::parse_request_line(string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
     auto p1 = line.find(' ');
     if (p1 == string_view::npos) return false;
     auto p2 = line.find(' ', p1 + 1);
@@ -74,21 +79,15 @@ bool HttpParser::parse_request_line(string_view line) {
 }
 
 bool HttpParser::parse_header_line(string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
     auto pos = line.find(':');
     if (pos == string_view::npos) return false;
     string k(line.substr(0, pos));
     string_view v = line.substr(pos + 1);
     while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\r' || v.back() == '\t')) v.remove_suffix(1);
     req_.headers[k] = string(v);
     return true;
 }
 
 } // namespace proxy
-
-// Update commit 65
-
-// Update commit 90
-
-// Update commit 115
-
-// Update commit 140
