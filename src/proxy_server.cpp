@@ -79,9 +79,7 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
     HttpResponse cached_res;
     if (cache_.get(req.uri, cached_res)) {
         LOG_INFO("Cache HIT: " + req.uri);
-        cached_res.headers["X-Cache"] = "HIT";
-        string raw = HttpSerializer::serialize_response(cached_res);
-        client_sock.send(raw.data(), raw.size());
+        client_sock.send(cached_res.body.data(), cached_res.body.size());
         return;
     }
 
@@ -163,9 +161,3 @@ void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {
 }
 
 } // namespace proxy
-
-// Update commit 67
-
-// Update commit 92
-
-// Update commit 117
