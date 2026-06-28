@@ -88,8 +88,3 @@ Launch Chromium configured to route all traffic through the proxy:
 chromium --proxy-server="http://127.0.0.1:8080" --user-data-dir="/tmp/chrome_proxy_test"
 ```
 Navigate to `http://example.com` or `https://www.google.com` to observe live real-time caching and HTTPS tunneling logs!
-
----
-
-## 📄 License
-MIT License
