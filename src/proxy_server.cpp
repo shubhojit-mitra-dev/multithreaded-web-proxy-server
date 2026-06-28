@@ -3,6 +3,7 @@
 #include "proxy/http/http_serializer.hpp"
 #include "proxy/common/logger.hpp"
 #include <thread>
+#include <algorithm>
 
 using namespace std;
 
@@ -113,9 +114,41 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
     char buf[8192];
     string resp_bytes;
     ssize_t n;
+    size_t content_len = 0;
+    bool headers_parsed = false;
+    size_t header_end_pos = string::npos;
+
     while ((n = upstream_sock.recv(buf, sizeof(buf))) > 0) {
         resp_bytes.append(buf, static_cast<size_t>(n));
         client_sock.send(buf, static_cast<size_t>(n));
+
+        if (!headers_parsed) {
+            header_end_pos = resp_bytes.find("\r\n\r\n");
+            if (header_end_pos != string::npos) {
+                headers_parsed = true;
+                string headers_part = resp_bytes.substr(0, header_end_pos);
+                auto cl_pos = headers_part.find("Content-Length:");
+                if (cl_pos == string::npos) {
+                    cl_pos = headers_part.find("content-length:");
+                }
+                if (cl_pos != string::npos) {
+                    auto cl_end = headers_part.find("\r\n", cl_pos);
+                    string cl_val = headers_part.substr(cl_pos + 15, cl_end - (cl_pos + 15));
+                    try {
+                        content_len = stoul(cl_val);
+                    } catch (...) {
+                        content_len = 0;
+                    }
+                }
+            }
+        }
+
+        if (headers_parsed) {
+            size_t body_bytes_received = resp_bytes.size() - (header_end_pos + 4);
+            if (content_len > 0 && body_bytes_received >= content_len) {
+                break;
+            }
+        }
     }
 
     HttpResponse response{.status = HttpStatus::OK, .body = resp_bytes};
