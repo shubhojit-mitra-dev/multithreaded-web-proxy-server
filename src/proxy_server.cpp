@@ -10,7 +10,7 @@ using namespace std;
 namespace proxy {
 
 ProxyServer::ProxyServer(uint16_t port, size_t threads, size_t cache_mb)
-    : port_(port), thread_pool_(threads), cache_(16, cache_mb * 1024 * 1024) {}
+    : port_(port), thread_pool_(threads > 0 ? threads : 64), cache_(16, cache_mb * 1024 * 1024) {}
 
 ProxyServer::~ProxyServer() { stop(); }
 
@@ -68,7 +68,10 @@ void ProxyServer::handle_client(Socket client_sock) {
     if (req.method == HttpMethod::GET) {
         handle_get(client_sock, req);
     } else if (req.method == HttpMethod::CONNECT) {
-        handle_connect(client_sock, req);
+        // Detach thread for CONNECT HTTPS tunnel so ThreadPool worker remains available
+        thread([this, sock = move(client_sock), req]() mutable {
+            handle_connect(sock, req);
+        }).detach();
     } else {
         HttpResponse err_res{.status = HttpStatus::BAD_REQUEST, .body = "Unsupported Method"};
         string raw = HttpSerializer::serialize_response(err_res);
@@ -99,7 +102,7 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
 
     if (host.empty()) return;
 
-    auto upstream_res = TcpClient::connect(host, port);
+    auto upstream_res = TcpClient::connect(host, port, 3);
     if (!upstream_res.ok()) {
         HttpResponse err_res{.status = HttpStatus::BAD_GATEWAY, .body = "Bad Gateway"};
         string raw = HttpSerializer::serialize_response(err_res);
@@ -115,6 +118,7 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
     string resp_bytes;
     ssize_t n;
     size_t content_len = 0;
+    bool is_chunked = false;
     bool headers_parsed = false;
     size_t header_end_pos = string::npos;
 
@@ -127,6 +131,10 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
             if (header_end_pos != string::npos) {
                 headers_parsed = true;
                 string headers_part = resp_bytes.substr(0, header_end_pos);
+                if (headers_part.find("Transfer-Encoding: chunked") != string::npos ||
+                    headers_part.find("transfer-encoding: chunked") != string::npos) {
+                    is_chunked = true;
+                }
                 auto cl_pos = headers_part.find("Content-Length:");
                 if (cl_pos == string::npos) {
                     cl_pos = headers_part.find("content-length:");
@@ -144,16 +152,25 @@ void ProxyServer::handle_get(Socket& client_sock, const HttpRequest& req) {
         }
 
         if (headers_parsed) {
-            size_t body_bytes_received = resp_bytes.size() - (header_end_pos + 4);
-            if (content_len > 0 && body_bytes_received >= content_len) {
-                break;
+            if (is_chunked) {
+                if (resp_bytes.rfind("\r\n0\r\n\r\n") != string::npos ||
+                    resp_bytes.rfind("0\r\n\r\n") != string::npos) {
+                    break;
+                }
+            } else if (content_len > 0) {
+                size_t body_bytes_received = resp_bytes.size() - (header_end_pos + 4);
+                if (body_bytes_received >= content_len) {
+                    break;
+                }
             }
         }
     }
 
-    HttpResponse response{.status = HttpStatus::OK, .body = resp_bytes};
-    cache_.put(req.uri, response);
-    LOG_INFO("Cache STORED: " + req.uri);
+    if (!resp_bytes.empty()) {
+        HttpResponse response{.status = HttpStatus::OK, .body = resp_bytes};
+        cache_.put(req.uri, response);
+        LOG_INFO("Cache STORED: " + req.uri);
+    }
 }
 
 void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {
@@ -165,7 +182,7 @@ void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {
         host = host.substr(0, pos);
     }
 
-    auto upstream_res = TcpClient::connect(host, port);
+    auto upstream_res = TcpClient::connect(host, port, 5);
     if (!upstream_res.ok()) {
         HttpResponse err_res{.status = HttpStatus::BAD_GATEWAY, .body = "Bad Gateway"};
         string raw = HttpSerializer::serialize_response(err_res);
@@ -181,14 +198,14 @@ void ProxyServer::handle_connect(Socket& client_sock, const HttpRequest& req) {
         char b[8192];
         ssize_t n;
         while ((n = ::recv(c, b, sizeof(b), 0)) > 0) {
-            ::send(u, b, static_cast<size_t>(n), 0);
+            if (::send(u, b, static_cast<size_t>(n), 0) <= 0) break;
         }
     });
 
     char b[8192];
     ssize_t n;
     while ((n = upstream_sock.recv(b, sizeof(b))) > 0) {
-        client_sock.send(b, static_cast<size_t>(n));
+        if (client_sock.send(b, static_cast<size_t>(n)) <= 0) break;
     }
 
     if (t1.joinable()) t1.join();
